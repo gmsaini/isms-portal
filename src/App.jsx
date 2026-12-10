@@ -5073,7 +5073,9 @@ const CAPACITY = buildCapacity(SEED_USERS, LEAVE);
 
 // == HELPERS ==================================
 const fmtM   = m => { if (!m && m !== 0) return "—"; const h = Math.floor(m/60), r = m%60; return h&&r?`${h}h ${r}m`:h?`${h}h`:`${r}m`; };
-const tCol_module = t => SEED_TEAMS.find(x=>x.name===t)?.color || "var(--text-3)";
+// Teams are data, not code: PortalApp keeps this pointing at the live team list so colours and badges follow whatever teams exist.
+let __TEAMS = SEED_TEAMS;
+const tCol_module = t => ((__TEAMS||[]).find(x=>x.name===t)||{}).color || "var(--text-3)";
 const uCol   = p => p>85?"#dc2626":p>70?"#f59e0b":"#16a34a";
 let   seq    = 300;
 // Incident resolution targets (minutes) per severity. Editable by admins in Settings.
@@ -5396,7 +5398,7 @@ const ProblemsTab = ({mis, setMis, setActs, user, toast, nextId}) => {
     const pid = "PRB-"+String(Date.now()).slice(-5);
     const prob = {id:pid, name:g.name, createdBy:user.name, createdAt:new Date().toISOString()};
     const ids = new Set(g.list.map(m=>m.id));
-    const team = g.team || user.team || "Cloud";
+    const team = g.team || user.team || "";
     setActs(p=>[{id:nextId(team,p), name:"Permanent fix: "+g.name, team, type:"Project", cat:"Infrastructure Build", estMins:960, priority:"High", status:"Active", ticketNo:pid, jira:"", date:new Date().toISOString().slice(0,10), nature:"Proactive", workNature:"Change", taskSize:"Medium", complexity:"High", level:"L3", desc:"Problem record "+pid+": "+g.list.length+" related incidents ("+g.list.map(m=>m.incidentNo||m.id).join(", ")+"). Find and remove the root cause so it stops recurring."}, ...p]);
     setMis(p=>p.map(m=>ids.has(m.id)?{...m, problem:prob}:m));
     toast("Problem "+pid+" created with a permanent-fix task for "+team);
@@ -8453,16 +8455,9 @@ const Bar = ({pct,color}) => (
 );
 
 const TPill = ({t}) => {
-  const m = {
-    Network: "#dbeafe|#1e40af",
-    Security:"#ffe4e6|#9f1239",
-    Compute: "#fef3c7|#92400e",
-    Cloud:   "#ede9fe|#5b21b6",
-    Storage: "#dcfce7|#14532d",
-    Database:"#ffedd5|#9a3412"
-  };
-  const [bg,fg] = (m[t]||"#f1f5f9|#475569").split("|");
-  return <span className="badge" style={{background:bg,color:fg,fontFamily:"var(--font-sans)"}}>{t}</span>;
+  const c = tCol_module(t);
+  const hex = /^#[0-9a-fA-F]{6}$/.test(c);
+  return <span className="badge" style={{background:hex?c+"22":"#f1f5f9",color:hex?c:"#475569",fontFamily:"var(--font-sans)"}}>{t}</span>;
 };
 
 const SPill = ({s}) => {
@@ -9823,6 +9818,7 @@ function PortalApp({initialUser, allUsersInit, cloud}) {
   }, [allUsers]);
   const [teams,      setTeams]      = useState(cloud ? cloud.data.teams : SEED_TEAMS);
   const tCol = t => (teams||SEED_TEAMS).find(x=>x.name===t)?.color || "var(--text-3)";
+  __TEAMS = teams || SEED_TEAMS;
   const [user,       setUser]       = useState(initialUser);
   const [mustReset,  setMustReset]  = useState(initialUser?.mustReset||false);
 
@@ -11735,7 +11731,7 @@ function PortalApp({initialUser, allUsersInit, cloud}) {
               // Major Incidents — by team contribution hours
               const miLogs = dashLogs.filter(l=>mis.some(m=>m.id===l.actId));
               total = miLogs.length;
-              const byTeam = SEED_TEAMS.map(t=>({
+              const byTeam = teams.map(t=>({
                 name:t.name,
                 val:miLogs.filter(l=>l.team===t.name).length,
                 isTeam:true,
@@ -13724,11 +13720,11 @@ function PortalApp({initialUser, allUsersInit, cloud}) {
   const PagePlanning = () => (
     <div>
       <PageHero icon="🗓" title="Capacity Planning" subtitle="Forward-looking headcount availability · project intake vs capacity"/>
-      <div style={{fontSize:12,color:"var(--text-3)",marginBottom:20}}>Q2 2025 Forecast & Resource Allocation</div>
+      <div style={{fontSize:12,color:"var(--text-3)",marginBottom:20}}>Forecast and resource allocation for the coming months</div>
       {!isAdmin && <InfoBanner color="#1e40af" bg="var(--brand-light)" border="#bfdbfe" icon="🔒">Showing capacity plan for <strong>{user.team}</strong> team only.</InfoBanner>}
       <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:16,marginBottom:20}}>
         <Card>
-          <div style={{fontWeight:700,fontSize:13,marginBottom:14}}>Q2 Utilization Forecast</div>
+          <div style={{fontWeight:700,fontSize:13,marginBottom:14}}>Utilisation Forecast</div>
           {(isAdmin?teams:teams.filter(t=>t.name===user.team)).map((t,i)=>{
             const cap = LIVE_CAPACITY.find(c=>c.team===t.name)||{utilMins:0,availMins:9600,vacMins:0};
             const net = cap.availMins - cap.vacMins;
@@ -13764,8 +13760,8 @@ function PortalApp({initialUser, allUsersInit, cloud}) {
               const net=c.availMins-c.vacMins;
               const pct=Math.round(c.utilMins/Math.max(net,1)*100);
               const fPct=Math.min(99,Math.round(pct*1.05));
-              if(fPct>85) return {t:"alert",icon:"🔴",title:(c.team+" — Over-Utilised ("+fPct+"% forecast)"),desc:"Redistribute activities or explore contractor support for Q2."};
-              if(fPct>70) return {t:"warn",icon:"🟡",title:(c.team+" — Near Capacity ("+fPct+"% forecast)"),desc:"Review Q2 project intake carefully before committing new work."};
+              if(fPct>85) return {t:"alert",icon:"🔴",title:(c.team+" — Over-Utilised ("+fPct+"% forecast)"),desc:"Redistribute activities or explore contractor support for the coming months."};
+              if(fPct>70) return {t:"warn",icon:"🟡",title:(c.team+" — Near Capacity ("+fPct+"% forecast)"),desc:"Review new project intake carefully before committing new work."};
               return {t:"good",icon:"🟢",title:(c.team+" — Has Headroom ("+fPct+"% forecast)"),desc:`${Math.round((net-c.utilMins)/480)} days available — can absorb additional projects.`};
             }).sort((a,b)=>a.t==="alert"?-1:b.t==="alert"?1:a.t==="warn"?-1:1);
             return recs;
@@ -13780,28 +13776,43 @@ function PortalApp({initialUser, allUsersInit, cloud}) {
       <WhatIfPlanner caps={isAdmin?LIVE_CAPACITY:LIVE_CAPACITY.filter(c=>c.team===user.team)} teamNames={(isAdmin?teams:teams.filter(t=>t.name===user.team)).map(t=>t.name)}/>
       <div style={{height:20}}/>
       <Card>
-        <div style={{fontWeight:700,fontSize:13,marginBottom:14}}>Q2 Bandwidth Plan — Apr to Jun 2025</div>
-        <div style={{overflowX:"auto"}}>
-          <table style={{width:"100%",borderCollapse:"collapse",fontSize:12}}>
-            <thead><tr><TH c="Team"/><TH c="Apr Cap"/><TH c="Apr Plan"/><TH c="Apr Gap"/><TH c="May Cap"/><TH c="May Plan"/><TH c="May Gap"/><TH c="Jun Cap"/><TH c="Jun Plan"/><TH c="Jun Gap"/></tr></thead>
-            <tbody>
-              {[{t:"Network",ac:24000,ap:22800,mc:24000,mp:23400,jc:24000,jp:21600},
-                {t:"Security",ac:38400,ap:33600,mc:38400,mp:34800,jc:38400,jp:32400},
-                {t:"Compute",ac:38400,ap:28800,mc:38400,mp:31200,jc:38400,jp:30000},
-                {t:"Cloud",ac:38400,ap:35400,mc:38400,mp:36000,jc:38400,jp:34800},
-                {t:"Storage",ac:28800,ap:16800,mc:28800,mp:18000,jc:28800,jp:19200},
-                {t:"Database",ac:28800,ap:21000,mc:28800,mp:22800,jc:28800,jp:21600}
-              ].filter(r=>isAdmin||r.t===user.team).map(r=>(
-                <tr key={r.t}>
-                  <TD><strong>{r.t}</strong></TD>
-                  <TD>{fmtM(r.ac)}</TD><TD>{fmtM(r.ap)}</TD><TD s={{color:r.ac-r.ap<1800?"#dc2626":"#059669",fontWeight:700}}>{fmtM(r.ac-r.ap)}</TD>
-                  <TD>{fmtM(r.mc)}</TD><TD>{fmtM(r.mp)}</TD><TD s={{color:r.mc-r.mp<1200?"#dc2626":"#059669",fontWeight:700}}>{fmtM(r.mc-r.mp)}</TD>
-                  <TD>{fmtM(r.jc)}</TD><TD>{fmtM(r.jp)}</TD><TD s={{color:r.jc-r.jp<1800?"#dc2626":"#059669",fontWeight:700}}>{fmtM(r.jc-r.jp)}</TD>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        {(()=>{
+          const now = new Date();
+          const ymOf = (y,m)=>y+"-"+String(m+1).padStart(2,"0");
+          const months = [0,1,2].map(i=>{ const d = new Date(now.getFullYear(), now.getMonth()+i, 1); return {ym:ymOf(d.getFullYear(), d.getMonth()), lbl:d.toLocaleDateString("en-GB",{month:"short"}), full:d.toLocaleDateString("en-GB",{month:"short",year:"numeric"})}; });
+          // run-rate: the 3 calendar months that end at the latest month with logs
+          const logMonths = [...new Set(logs.map(l=>(l.date||"").slice(0,7)).filter(Boolean))].sort();
+          const lastLog = logMonths[logMonths.length-1];
+          const rrMonths = []; if(lastLog){ let y=+lastLog.slice(0,4), m=+lastLog.slice(5,7)-1; for(let i=0;i<3;i++){ rrMonths.push(ymOf(y,m)); m--; if(m<0){m=11;y--;} } }
+          const rows = (isAdmin?teams:teams.filter(t=>t.name===user.team)).map(t=>{
+            const hc = allUsers.filter(u=>u.team===t.name && u.status!=="Inactive").length;
+            const tl = leaves.filter(l=>l.team===t.name);
+            const rr = rrMonths.length ? logs.filter(l=>l.team===t.name && rrMonths.includes((l.date||"").slice(0,7))).reduce((a,l)=>a+(l.mins||0),0)/rrMonths.length : 0;
+            const plan = Math.round(rr*1.05);
+            return {t:t.name, emoji:t.emoji, hc, m:months.map(mo=>{ const cap = Math.max(0, hc*MINS_PER_ENGINEER_MONTH - tl.reduce((a,l)=>a+leaveMinsFor(l, mo.ym, hc),0)); return {cap, plan, gap:cap-plan}; })};
+          });
+          const g = v => v<0 ? "−"+fmtM(-v) : fmtM(v);
+          const gc = (gap,cap) => gap<0 ? "#dc2626" : gap < cap*0.1 ? "#d97706" : "#059669";
+          return (<>
+            <div style={{fontWeight:700,fontSize:13,marginBottom:4}}>Bandwidth Plan — {months[0].full} to {months[2].full}</div>
+            <div style={{fontSize:11.5,color:"var(--text-3)",marginBottom:12}}>Capacity = active members × 160 h minus approved leave. Plan = average monthly logged time over the last {rrMonths.length||3} months with data{rrMonths.length?" ("+rrMonths.slice().reverse().join(", ")+")":""}, plus 5% growth. Gap = capacity − plan; red means over capacity, amber means under 10% headroom.</div>
+            {rows.length===0 ? <div style={{fontSize:12.5,color:"var(--text-3)"}}>No teams yet.</div> :
+            <div style={{overflowX:"auto"}}>
+              <table style={{width:"100%",borderCollapse:"collapse",fontSize:12}}>
+                <thead><tr><TH c="Team"/><TH c="People"/>{months.map(mo=><React.Fragment key={mo.ym}><TH c={mo.lbl+" Cap"}/><TH c={mo.lbl+" Plan"}/><TH c={mo.lbl+" Gap"}/></React.Fragment>)}</tr></thead>
+                <tbody>
+                  {rows.map(r=>(
+                    <tr key={r.t}>
+                      <TD><strong>{r.emoji} {r.t}</strong></TD>
+                      <TD>{r.hc}</TD>
+                      {r.m.map((x,i)=><React.Fragment key={i}><TD>{fmtM(x.cap)}</TD><TD>{fmtM(x.plan)}</TD><TD s={{color:gc(x.gap,x.cap),fontWeight:700}}>{g(x.gap)}</TD></React.Fragment>)}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>}
+          </>);
+        })()}
       </Card>
     </div>
   );
@@ -15381,7 +15392,7 @@ function PortalApp({initialUser, allUsersInit, cloud}) {
           // Find or create a matching activity by ticketNo
           let act = acts.find(a=>a.ticketNo&&a.ticketNo===row.ticketNo);
           if(!act){
-            const actTeamX=matchUser.team||row.team||"Network";
+            const actTeamX=matchUser.team||row.team||"";
             const newAct={id:nextActId(actTeamX,actPool),name:row.activity,team:actTeamX,
               type:row.type,cat:row.cat,estMins:row.mins*2,priority:"Medium",status:"Active",
               nature:row.nature,workNature:row.type==="Incident"?"Incident":row.type==="Change"?"Change":"Request",
@@ -15607,7 +15618,7 @@ function PortalApp({initialUser, allUsersInit, cloud}) {
                 <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
                   {importResult.users.map(u=>{
                     const mu=allUsers.find(x=>x.name===u);
-                    return <span key={u} style={{background:`${tCol(mu?.team||"Network")}20`,color:tCol(mu?.team||"Network"),padding:"4px 12px",borderRadius:"var(--radius-xl)",fontWeight:700,fontSize:12}}>{u}</span>;
+                    return <span key={u} style={{background:`${tCol(mu?.team||"")}20`,color:tCol(mu?.team||""),padding:"4px 12px",borderRadius:"var(--radius-xl)",fontWeight:700,fontSize:12}}>{u}</span>;
                   })}
                 </div>
               </div>
@@ -19755,7 +19766,7 @@ function PortalApp({initialUser, allUsersInit, cloud}) {
         color:s==="Open"?"#ea580c":s==="Closed"?"#475569":"#16a34a"}}>{s==="Open"?"🔴 Open":s==="Closed"?"🔒 Closed":"✅ Resolved"}</span>
     );
 
-    const TEAMS_ALL = SEED_TEAMS.map(t=>t.name);
+    const TEAMS_ALL = teams.map(t=>t.name);
 
     return (
       <div>
@@ -20060,7 +20071,7 @@ function PortalApp({initialUser, allUsersInit, cloud}) {
               <div style={{overflowX:"auto"}}>
                 <table style={{width:"100%",borderCollapse:"collapse",fontSize:12}}>
                   <thead>
-                    <tr><TH c="Incident"/><TH c="Severity"/><TH c="Status"/><TH c="MTTR"/>{SEED_TEAMS.map(t=><TH key={t.name} c={t.name}/>)}<TH c="Total"/><TH c="Cost"/></tr>
+                    <tr><TH c="Incident"/><TH c="Severity"/><TH c="Status"/><TH c="MTTR"/>{teams.map(t=><TH key={t.name} c={t.name}/>)}<TH c="Total"/><TH c="Cost"/></tr>
                   </thead>
                   <tbody>
                     {miDetail.map(mi=>(
@@ -20072,7 +20083,7 @@ function PortalApp({initialUser, allUsersInit, cloud}) {
                         <TD><SevBadge sev={mi.severity}/></TD>
                         <TD><StatusBadge s={mi.status}/></TD>
                         <TD s={{fontWeight:700,fontFamily:"var(--font-mono)",color:mi.severity==="Sev1"?"#dc2626":"#d97706"}}>{fmt(mi.mttrMins)}</TD>
-                        {SEED_TEAMS.map(t=>(
+                        {teams.map(t=>(
                           <TD key={t.name}>
                             {mi.teamMins[t.name]
                               ? <span style={{fontWeight:600,color:tCol(t.name)}}>{fmtM(mi.teamMins[t.name])}</span>
