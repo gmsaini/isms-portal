@@ -7130,6 +7130,8 @@ function ResourcePlanningPage({items, setItems, users, leaves, cloud, user, isAd
   // ---- AI optimise ----
   const [ai, setAi] = React.useState({busy:false, err:"", res:null});
   const refs = {}; const back = {}; people.forEach((u,i)=>{ refs[u.id] = "P"+(i+1); back["P"+(i+1)] = u.id; });
+  // the AI only ever sees P1, P2...; show real names again in whatever it writes back
+  const unref = t => String(t==null?"":t).replace(/\bP(\d{1,3})\b/g, m=>back[m] ? nameOf(back[m]) : m);
   const runAssign = async () => {
     setAi({busy:true, err:"", res:null});
     try {
@@ -7148,9 +7150,9 @@ function ResourcePlanningPage({items, setItems, users, leaves, cloud, user, isAd
         if(!s.dates.every(d=>!av.isOff(uid,d))) return null;
         const clash = eff.some(x=>x!==s && x.picks.some(pk=>pk.userId===uid && pk.dates.some(d=>s.dates.includes(d))));
         if(clash) return null;
-        return {key:c.segmentId, userId:uid, why:String(c.why||"").slice(0,240), seg:s};
+        return {key:c.segmentId, userId:uid, why:unref(String(c.why||"").slice(0,240)), seg:s};
       }).filter(Boolean);
-      setAi({busy:false, err:"", res:{summary:String(j.summary||"").slice(0,500), changes, risks:(Array.isArray(j.risks)?j.risks:[]).slice(0,5).map(x=>String(x).slice(0,200)), gapAdvice:(Array.isArray(j.gapAdvice)?j.gapAdvice:[]).slice(0,10).map(x=>({id:String(x.gapId||""), advice:String(x.advice||"").slice(0,240)})), model:d.model||""}});
+      setAi({busy:false, err:"", res:{summary:unref(String(j.summary||"").slice(0,500)), changes, risks:(Array.isArray(j.risks)?j.risks:[]).slice(0,5).map(x=>unref(String(x).slice(0,200))), gapAdvice:(Array.isArray(j.gapAdvice)?j.gapAdvice:[]).slice(0,10).map(x=>({id:String(x.gapId||""), advice:unref(String(x.advice||"").slice(0,240))})), model:d.model||""}});
     } catch(e) { setAi({busy:false, err:e.message||String(e), res:null}); }
   };
   const applyChange = c => { setOv(o=>({...o, [c.key]:c.userId})); setAi(a=>({...a, res:{...a.res, changes:a.res.changes.filter(x=>x!==c)}})); toast("Assignment changed to "+nameOf(c.userId)); };
@@ -7197,8 +7199,8 @@ function ResourcePlanningPage({items, setItems, users, leaves, cloud, user, isAd
       const d = await callAiFn(cloud, {mode:"rp_train", snapshot:snap});
       let j; try { j = parseAiJson(d.text); } catch(e) { throw new Error("The AI reply could not be read. Try again."); }
       const ok = new Set(training.flatMap(t=>t.candidates.map(c=>t.skill+"|"+c.userId)));
-      const list = (Array.isArray(j.training)?j.training:[]).map(x=>({skill:String(x.skill||""), userId:back[x.personRef], why:String(x.why||"").slice(0,260), effort:["low","medium","high"].includes(x.effort)?x.effort:"medium", weeks:Math.max(1,Math.min(26,Number(x.weeks)||4))})).filter(x=>x.userId && ok.has(x.skill+"|"+x.userId));
-      setTr({busy:false, err:"", res:{summary:String(j.summary||"").slice(0,500), list, model:d.model||""}});
+      const list = (Array.isArray(j.training)?j.training:[]).map(x=>({skill:String(x.skill||""), userId:back[x.personRef], why:unref(String(x.why||"").slice(0,260)), effort:["low","medium","high"].includes(x.effort)?x.effort:"medium", weeks:Math.max(1,Math.min(26,Number(x.weeks)||4))})).filter(x=>x.userId && ok.has(x.skill+"|"+x.userId));
+      setTr({busy:false, err:"", res:{summary:unref(String(j.summary||"").slice(0,500)), list, model:d.model||""}});
     } catch(e) { setTr({busy:false, err:e.message||String(e), res:null}); }
   };
 
@@ -8777,6 +8779,7 @@ function CloudLogin({sb, onSignedIn, startMode, note}) {
   const [err,   setErr]   = React.useState(note || "");
   const [info,  setInfo]  = React.useState("");
   const [busy,  setBusy]  = React.useState(false);
+  const [code,  setCode]  = React.useState("");
 
   const friendly = (e) => {
     const m = (e && e.message) ? e.message : String(e);
@@ -8797,7 +8800,25 @@ function CloudLogin({sb, onSignedIn, startMode, note}) {
       if(mode==="forgot") {
         const r = await sb.auth.resetPasswordForEmail(em, {redirectTo: window.location.origin});
         if(r.error) throw r.error;
-        setInfo("If this email is registered, a reset link is on its way.");
+        if(r.data && r.data.needsCode) { setMode("reset"); setCode(""); setPw(""); setPw2(""); setInfo("If this email is registered, a 6-digit code is on its way. Enter it below with your new password."); }
+        else setInfo("If this email is registered, a reset link is on its way.");
+      } else if(mode==="confirm") {
+        if(!code.trim()) { setErr("Enter the code from your email"); setBusy(false); return; }
+        if(!pw) { setErr("Enter your password"); setBusy(false); return; }
+        const c = await sb.auth.confirmSignUp({email:em, code});
+        if(c.error) throw c.error;
+        const r = await sb.auth.signInWithPassword({email:em, password:pw});
+        if(r.error) throw r.error;
+        await onSignedIn();
+      } else if(mode==="reset") {
+        if(!code.trim()) { setErr("Enter the code from your email"); setBusy(false); return; }
+        if(pw.length < 8) { setErr("Password must be at least 8 characters"); setBusy(false); return; }
+        if(pw !== pw2)    { setErr("Passwords do not match"); setBusy(false); return; }
+        const c = await sb.auth.confirmReset({email:em, code, password:pw});
+        if(c.error) throw c.error;
+        const r = await sb.auth.signInWithPassword({email:em, password:pw});
+        if(r.error) throw r.error;
+        await onSignedIn();
       } else if(mode==="in") {
         if(!pw) { setErr("Enter your password"); setBusy(false); return; }
         const r = await sb.auth.signInWithPassword({email:em, password:pw});
@@ -8810,6 +8831,7 @@ function CloudLogin({sb, onSignedIn, startMode, note}) {
           const r = await sb.auth.signUp({email:em, password:pw, options:{emailRedirectTo:window.location.origin}});
           if(r.error) throw r.error;
           if(r.data && r.data.session) await onSignedIn();
+          else if(r.data && r.data.needsCode) { setMode("confirm"); setCode(""); setInfo("We emailed you a 6-digit code. Enter it below to finish activating."); }
           else setInfo("Account created. Check your email to confirm it, then sign in.");
         } else {
           const r = await sb.auth.updateUser({password:pw});
@@ -8821,10 +8843,12 @@ function CloudLogin({sb, onSignedIn, startMode, note}) {
     setBusy(false);
   };
 
-  const title = mode==="in" ? "Sign in" : mode==="up" ? "Activate your account" : mode==="forgot" ? "Reset password" : "Choose a new password";
+  const title = mode==="in" ? "Sign in" : mode==="up" ? "Activate your account" : mode==="forgot" ? "Reset password" : mode==="confirm" ? "Enter your code" : mode==="reset" ? "Choose a new password" : "Choose a new password";
   const sub   = mode==="in" ? "Use your work email and password"
               : mode==="up" ? "Your manager or admin must have added your email first"
-              : mode==="forgot" ? "We will email you a reset link" : "Enter and confirm your new password";
+              : mode==="forgot" ? (AWS_ON ? "We will email you a 6-digit code" : "We will email you a reset link")
+              : mode==="confirm" ? "Enter the code we emailed you and the password you chose"
+              : mode==="reset" ? "Enter the emailed code and your new password" : "Enter and confirm your new password";
   const fld = {width:"100%",padding:"10px 12px",borderRadius:"var(--radius-md)",border:"1px solid var(--border-2)",fontSize:14,fontFamily:"var(--font-sans)",background:"#fff",color:"var(--text-1)"};
   const lbl = {fontSize:12,fontWeight:600,color:"var(--text-2)",marginBottom:5};
 
@@ -8848,14 +8872,21 @@ function CloudLogin({sb, onSignedIn, startMode, note}) {
               onChange={e=>setEmail(e.target.value)} onKeyDown={e=>{ if(e.key==="Enter") submit(); }}/>
           </div>
         )}
+        {(mode==="confirm" || mode==="reset") && (
+          <div style={{marginBottom:12}}>
+            <div style={lbl}>Code from your email</div>
+            <input style={fld} inputMode="numeric" autoComplete="one-time-code" value={code} placeholder="6-digit code" aria-label="Code from your email"
+              onChange={e=>setCode(e.target.value)} onKeyDown={e=>{ if(e.key==="Enter") submit(); }}/>
+          </div>
+        )}
         {mode!=="forgot" && (
           <div style={{marginBottom:12}}>
-            <div style={lbl}>{mode==="in" ? "Password" : "New password (min 8 characters)"}</div>
+            <div style={lbl}>{mode==="in" || mode==="confirm" ? "Password" : "New password (min 8 characters)"}</div>
             <input style={fld} type="password" value={pw} autoComplete={mode==="in"?"current-password":"new-password"}
               onChange={e=>setPw(e.target.value)} onKeyDown={e=>{ if(e.key==="Enter") submit(); }}/>
           </div>
         )}
-        {(mode==="up" || mode==="recover") && (
+        {(mode==="up" || mode==="recover" || mode==="reset") && (
           <div style={{marginBottom:12}}>
             <div style={lbl}>Confirm password</div>
             <input style={fld} type="password" value={pw2} autoComplete="new-password"
@@ -8868,7 +8899,7 @@ function CloudLogin({sb, onSignedIn, startMode, note}) {
 
         <button onClick={submit} disabled={busy}
           style={{width:"100%",padding:"11px 0",borderRadius:"var(--radius-md)",border:"none",background:"var(--brand)",color:"#fff",fontWeight:700,fontSize:14,cursor:busy?"wait":"pointer",opacity:busy?.7:1}}>
-          {busy ? "Please wait..." : mode==="in" ? "Sign in" : mode==="up" ? "Activate account" : mode==="forgot" ? "Send reset link" : "Save password"}
+          {busy ? "Please wait..." : mode==="in" ? "Sign in" : mode==="up" ? "Activate account" : mode==="forgot" ? (AWS_ON ? "Send code" : "Send reset link") : mode==="confirm" ? "Finish activation" : "Save password"}
         </button>
 
         {mode!=="recover" && (
@@ -8877,6 +8908,7 @@ function CloudLogin({sb, onSignedIn, startMode, note}) {
               ? <span style={{color:"var(--brand)",cursor:"pointer",fontWeight:600}} onClick={()=>{setMode("up");setErr("");setInfo("");}}>First time? Activate account</span>
               : <span style={{color:"var(--brand)",cursor:"pointer",fontWeight:600}} onClick={()=>{setMode("in");setErr("");setInfo("");}}>Back to sign in</span>}
             {mode==="in" && <span style={{color:"var(--text-3)",cursor:"pointer"}} onClick={()=>{setMode("forgot");setErr("");setInfo("");}}>Forgot password?</span>}
+            {mode==="up" && AWS_ON && <span style={{color:"var(--text-3)",cursor:"pointer"}} onClick={()=>{setMode("confirm");setErr("");setInfo("");}}>I already have a code</span>}
           </div>
         )}
       </div>
@@ -9514,15 +9546,159 @@ function LogTimeTable({ loggable, logs, user, onClose, onLog, showToast }) {
   );
 }
 
+// == AWS MODE (Cognito sign-in + Lambda functions) ===================
+// Off by default. Turn it on by loading a small script BEFORE the app that sets
+//   window.SYNCORE_AWS = { region:"ap-south-1", clientId:"<Cognito app client id>" };
+// (see aws/CONSOLE_CHECKLIST.md). The site and the data API then live on the same domain (CloudFront).
+const _AWSC = (typeof window !== "undefined" && window.SYNCORE_AWS) || {};
+const AWS_REGION = _AWSC.region || "";
+const AWS_CLIENT_ID = _AWSC.clientId || "";
+const AWS_API = _AWSC.apiBase || "";            // empty = same origin as the site
+const AWS_ON = !!(AWS_REGION && AWS_CLIENT_ID);
+const AWS_LS = "syncore_aws_session";
+
+const _cogMsg = (t, m) => ({
+  NotAuthorizedException: "Invalid login credentials",
+  UserNotFoundException: "Invalid login credentials",
+  UsernameExistsException: "User already registered",
+  UserNotConfirmedException: "This account is not activated yet. Choose Activate account, then I already have a code.",
+  CodeMismatchException: "That code is not correct. Check the email and try again.",
+  ExpiredCodeException: "That code has expired. Go back and ask for a new one.",
+  LimitExceededException: "Too many attempts. Wait a few minutes and try again.",
+  TooManyRequestsException: "Too many attempts. Wait a few minutes and try again.",
+  InvalidPasswordException: m || "That password does not meet the rules (8+ characters, with upper and lower case letters and a number).",
+}[t] || m || t || "Sign-in service error");
+
+async function _cog(target, payload) {
+  const r = await fetch("https://cognito-idp." + AWS_REGION + ".amazonaws.com/", {
+    method: "POST",
+    headers: {"Content-Type":"application/x-amz-json-1.1", "X-Amz-Target":"AWSCognitoIdentityProviderService." + target},
+    body: JSON.stringify(payload)
+  });
+  const j = await r.json().catch(()=>({}));
+  if(!r.ok) { const t = String(j.__type||"").split("#").pop(); const e = new Error(_cogMsg(t, j.message)); e.code = t; throw e; }
+  return j;
+}
+const _jwtPart = t => { try { return JSON.parse(decodeURIComponent(escape(atob(String(t).split(".")[1].replace(/-/g,"+").replace(/_/g,"/"))))); } catch(e) { return {}; } };
+
+function makeAwsAuth() {
+  const S = {hs:null, hsExp:0, cogAccess:null, refresh:null, email:null, pw:null, flight:null};
+  try { const o = JSON.parse(localStorage.getItem(AWS_LS)||"null"); if(o && o.refresh) { S.refresh = o.refresh; S.email = o.email||null; } } catch(e) {}
+  const persist = () => { try { if(S.refresh) localStorage.setItem(AWS_LS, JSON.stringify({refresh:S.refresh, email:S.email})); else localStorage.removeItem(AWS_LS); } catch(e) {} };
+  const clear = () => { S.hs = null; S.hsExp = 0; S.cogAccess = null; S.refresh = null; S.pw = null; persist(); };
+  const exchange = async (idToken) => {
+    const r = await fetch(AWS_API + "/fn/token", {method:"POST", headers:{Authorization:"Bearer " + idToken}});
+    const j = await r.json().catch(()=>({}));
+    if(!r.ok || !j.access_token) { const e = new Error(j.error || ("Sign-in failed (" + r.status + ")")); e.status = r.status; throw e; }
+    S.hs = j.access_token; S.hsExp = Date.now() + (j.expires_in||3600)*1000;
+    return S.hs;
+  };
+  const take = async (ar) => {
+    S.cogAccess = ar.AccessToken || S.cogAccess;
+    if(ar.RefreshToken) S.refresh = ar.RefreshToken;
+    const id = ar.IdToken; S.email = _jwtPart(id).email || S.email;
+    await exchange(id); persist();
+  };
+  const getToken = async () => {
+    if(S.hs && S.hsExp - Date.now() > 120000) return S.hs;
+    if(!S.refresh) return null;
+    if(S.flight) return S.flight;
+    S.flight = (async () => {
+      try {
+        const r = await _cog("InitiateAuth", {AuthFlow:"REFRESH_TOKEN_AUTH", ClientId:AWS_CLIENT_ID, AuthParameters:{REFRESH_TOKEN:S.refresh}});
+        await take(r.AuthenticationResult); return S.hs;
+      } catch(e) {
+        // a refused refresh token or a deactivated profile ends the session; a network blip keeps it
+        if(e.code === "NotAuthorizedException" || e.status === 403 || e.status === 401) clear();
+        return null;
+      } finally { S.flight = null; }
+    })();
+    return S.flight;
+  };
+  const wrap = async (fn) => { try { return {data: await fn(), error: null}; } catch(e) { return {data:{}, error:e}; } };
+  const auth = {
+    signInWithPassword: ({email, password}) => wrap(async () => {
+      const r = await _cog("InitiateAuth", {AuthFlow:"USER_PASSWORD_AUTH", ClientId:AWS_CLIENT_ID, AuthParameters:{USERNAME:email, PASSWORD:password}});
+      if(r.ChallengeName) throw new Error("This sign-in needs a step the portal does not support (" + r.ChallengeName + "). Ask your administrator.");
+      await take(r.AuthenticationResult); S.pw = password;
+      return {session:{access_token:S.hs}, user:{email:S.email}};
+    }),
+    signUp: ({email, password}) => wrap(async () => {
+      try { await _cog("SignUp", {ClientId:AWS_CLIENT_ID, Username:email, Password:password, UserAttributes:[{Name:"email", Value:email}]}); }
+      catch(e) {
+        if(e.code !== "UsernameExistsException") throw e;
+        try { await _cog("ResendConfirmationCode", {ClientId:AWS_CLIENT_ID, Username:email}); }   // started earlier but never confirmed
+        catch(e2) { throw e; }
+      }
+      return {session:null, needsCode:true};
+    }),
+    resendCode: ({email}) => wrap(async () => { await _cog("ResendConfirmationCode", {ClientId:AWS_CLIENT_ID, Username:email}); return {}; }),
+    confirmSignUp: ({email, code}) => wrap(async () => { await _cog("ConfirmSignUp", {ClientId:AWS_CLIENT_ID, Username:email, ConfirmationCode:String(code).trim()}); return {}; }),
+    resetPasswordForEmail: (email) => wrap(async () => {
+      try { await _cog("ForgotPassword", {ClientId:AWS_CLIENT_ID, Username:email}); }
+      catch(e) { if(e.code !== "UserNotFoundException" && e.code !== "InvalidParameterException") throw e; }   // do not reveal who has an account
+      return {needsCode:true};
+    }),
+    confirmReset: ({email, code, password}) => wrap(async () => { await _cog("ConfirmForgotPassword", {ClientId:AWS_CLIENT_ID, Username:email, ConfirmationCode:String(code).trim(), Password:password}); return {}; }),
+    updateUser: ({password}) => wrap(async () => {
+      if(!S.pw) throw new Error("Sign in again before changing your password");
+      if(!S.cogAccess) { await getToken(); }
+      await _cog("ChangePassword", {PreviousPassword:S.pw, ProposedPassword:password, AccessToken:S.cogAccess});
+      S.pw = password; return {user:{email:S.email}};
+    }),
+    getSession: async () => { const t = await getToken(); return {data:{session: t ? {access_token:t} : null}, error:null}; },
+    getUser: async () => {
+      const t = await getToken();
+      if(!t) return {data:{user:null}, error:{message:"no session returned"}};
+      const c = _jwtPart(t); return {data:{user:{id:c.sub, email:c.email}}, error:null};
+    },
+    signOut: async () => {
+      const rt = S.refresh; clear();
+      if(rt) { try { await _cog("RevokeToken", {ClientId:AWS_CLIENT_ID, Token:rt}); } catch(e) {} }
+      return {error:null};
+    },
+    onAuthStateChange: () => ({data:{subscription:{unsubscribe(){}}}}),
+  };
+  return {auth, getToken};
+}
+
+async function makeAwsClient() {
+  const m = await import(/* @vite-ignore */ "https://esm.sh/@supabase/supabase-js@2.119.0");
+  const {auth, getToken} = makeAwsAuth();
+  const authedFetch = async (url, opts) => {
+    const t = await getToken(); const h = new Headers((opts && opts.headers) || {});
+    if(t) h.set("Authorization", "Bearer " + t); else h.delete("Authorization");
+    return fetch(url, {...(opts||{}), headers:h});
+  };
+  const client = m.createClient(AWS_API || window.location.origin, "syncore-aws", {
+    auth:{persistSession:false, autoRefreshToken:false, detectSessionInUrl:false}, global:{fetch:authedFetch}
+  });
+  const functions = {
+    invoke: async (name, opts) => {
+      const t = await getToken(); const h = {"Content-Type":"application/json"}; if(t) h.Authorization = "Bearer " + t;
+      let res;
+      try { res = await fetch(AWS_API + "/fn/" + name, {method:"POST", headers:h, body:JSON.stringify((opts && opts.body) || {})}); }
+      catch(e) { return {data:null, error:{message:"Could not reach the server: " + (e.message||e)}}; }
+      const raw = await res.clone().text(); let data = raw; try { data = JSON.parse(raw); } catch(e) {}
+      if(!res.ok) return {data:null, error:{message:"Edge Function returned a non-2xx status code", context:res}};
+      return {data, error:null};
+    }
+  };
+  Object.defineProperty(client, "auth", {value:auth, configurable:true, writable:true});
+  Object.defineProperty(client, "functions", {value:functions, configurable:true, writable:true});
+  return client;
+}
+
 // == CLOUD STORAGE (Supabase) ======================================
 // Paste your Supabase project values below to store data in the cloud.
 // Leave both empty to keep using browser storage (local mode).
 const CLOUD_URL = "https://mtmqnnrqfxnklpfdfayg.supabase.co";   // e.g. https://abcdxyz.supabase.co
 const CLOUD_KEY = "sb_publishable_k0GHDB2cl7slnmhevOaF5A_GeqOyPFK";   // the public "anon" key (safe to expose; never use the service_role key here)
-const CLOUD_ON  = !!(CLOUD_URL && CLOUD_KEY);
+const CLOUD_ON  = AWS_ON || !!(CLOUD_URL && CLOUD_KEY);
 let _sb = null;
 const getSb = async () => {
   if(_sb) return _sb;
+  if(AWS_ON) { _sb = await makeAwsClient(); return _sb; }
   const m = await import(/* @vite-ignore */ "https://esm.sh/@supabase/supabase-js@2.119.0");
   _sb = m.createClient(CLOUD_URL, CLOUD_KEY, {auth:{persistSession:true, autoRefreshToken:true}});
   return _sb;
