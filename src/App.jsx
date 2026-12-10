@@ -8048,8 +8048,21 @@ function LeavePage({leaves, setLeaves, users, user, isAdmin, isMgr, capMonth, lo
     if(hol.to < hol.from) { toast("The end date is before the start date", "err"); return; }
     if(holDays===0) { toast("That range has only weekend days", "err"); return; }
     const tl = hol.team==="All teams" ? teamNames : [hol.team];
-    const recs = tl.filter(Boolean).map(t=>({id:lvMkId(), userId:null, member:hol.name.trim(), team:t, from:hol.from, to:hol.to, half:false, days:holDays, mins:holDays*LEAVE_DAY_MINS*hcOf(t), type:"Public Holiday", teamWide:true, note:"", createdBy:user.name, createdAt:new Date().toISOString()}));
+    const recs = tl.filter(Boolean).map(t=>({id:lvMkId(), userId:null, member:hol.name.trim(), team:t, from:hol.from, to:hol.to, half:false, days:holDays, mins:holDays*LEAVE_DAY_MINS*hcOf(t), type:"Public Holiday", teamWide:true, note:"", createdBy:user.name, createdAt:new Date().toISOString(), ...(hol.team==="All teams" ? {scope:"all"} : {})}));
     setLeaves(a=>[...a, ...recs]); setHol({...hol, name:""}); toast("Holiday added for "+recs.length+" team"+(recs.length===1?"":"s"));
+  };
+
+  // ---- holidays set for "All teams" are stored one row per team, so a team added later has none of them.
+  // Find holidays that exist for several teams (or were marked all-teams) but are missing for a current team.
+  const holMissing = (()=>{
+    const g = {};
+    leaves.filter(l=>l.type==="Public Holiday").forEach(l=>{ const k = l.member+"|"+l.from+"|"+l.to; const e = (g[k] = g[k] || {name:l.member, from:l.from, to:l.to, days:l.days, teams:new Set(), all:false}); e.teams.add(l.team); if(l.scope==="all") e.all = true; });
+    return Object.values(g).filter(e=>e.all || e.teams.size>=2).map(e=>({...e, missing:teamNames.filter(t=>!e.teams.has(t))})).filter(e=>e.missing.length);
+  })();
+  const syncHolidays = () => {
+    const recs = [];
+    holMissing.forEach(e=>e.missing.forEach(t=>recs.push({id:lvMkId(), userId:null, member:e.name, team:t, from:e.from, to:e.to, half:false, days:e.days, mins:e.days*LEAVE_DAY_MINS*hcOf(t), type:"Public Holiday", teamWide:true, note:"", createdBy:user.name, createdAt:new Date().toISOString(), scope:"all"})));
+    setLeaves(a=>[...a, ...recs]); toast("Added "+recs.length+" holiday entr"+(recs.length===1?"y":"ies")+" for the newer teams");
   };
 
   // ---- team calendar for the chosen month
@@ -8119,6 +8132,10 @@ function LeavePage({leaves, setLeaves, users, user, isAdmin, isMgr, capMonth, lo
         {(isMgr||isAdmin) && <Card>
           <div style={{fontWeight:700,fontSize:14,marginBottom:4}}>Add a public holiday</div>
           <div style={{fontSize:12.5,color:"var(--text-3)",marginBottom:12}}>Takes the day off every active member of the team (headcount x 8h per working day).</div>
+          {isAdmin && holMissing.length>0 && <div style={{background:"#fffbeb",border:"1px solid #fde68a",borderRadius:"var(--radius-md)",padding:"10px 12px",marginBottom:12,fontSize:12.5,display:"flex",gap:12,alignItems:"center",flexWrap:"wrap"}} data-testid="hol-missing">
+            <div style={{flex:1,minWidth:220}}><b>{holMissing.length} public holiday{holMissing.length===1?"":"s"} not set for every team.</b> {holMissing.slice(0,4).map(e=>e.name+" ("+stFmtDate(e.from)+") is missing for "+e.missing.join(", ")).join("; ")}{holMissing.length>4?"; and more":""}.</div>
+            <Btn onClick={syncHolidays}>Add to missing teams</Btn>
+          </div>}
           <div style={{display:"flex",flexWrap:"wrap",gap:12,alignItems:"flex-end"}}>
             <Lbl t="Name"><input value={hol.name} onChange={e=>setHol(h=>({...h,name:e.target.value}))} placeholder="e.g. Diwali" style={{...fi,width:200}}/></Lbl>
             <Lbl t="From"><input type="date" value={hol.from} onChange={e=>setHol(h=>({...h,from:e.target.value,to:h.to<e.target.value?e.target.value:h.to}))} style={{...fi,width:150}}/></Lbl>
