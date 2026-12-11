@@ -6286,13 +6286,14 @@ function StRunner({cloud, run, cfg, onClose}) {
               {weak.length>0 && (()=>{ const seen=new Set(); const links=[]; weak.forEach(w=>stLinksFor(run.training,skill,w).forEach(l=>{ if(!seen.has(l.url)){ seen.add(l.url); links.push({...l,for:w}); } })); if(!links.length) return null;
                 return <div style={{marginTop:8}}><div style={{fontSize:12,fontWeight:700,color:"var(--text-3)",marginBottom:4}}>📚 LEARNING RESOURCES</div>{links.map(l=><div key={l.url} style={{fontSize:12.5,marginBottom:3}}><a href={l.url} target="_blank" rel="noopener noreferrer" style={{color:"var(--brand)",fontWeight:600}}>{l.title}</a> <span style={{color:"var(--text-3)"}}>· {l.for}</span></div>)}</div>; })()}
             </div>; })()}
+          {(()=>{ const un=p=>!!p.unanswered || p.comment==="No answer given."; const per=end.res.per; const nUn=per.filter(un).length, nOk=per.filter(p=>!un(p)&&p.score>=1).length, nPart=per.filter(p=>!un(p)&&p.score>0&&p.score<1).length, nBad=per.length-nUn-nOk-nPart;
+            return <div data-testid="st-summary" style={{fontSize:12.5,color:"var(--text-2)",marginBottom:10}}><b>{nOk}</b> correct{nPart>0?" · "+nPart+" partly correct":""} · <b>{nBad}</b> incorrect · <b>{nUn}</b> not answered <span style={{color:"var(--text-4)"}}>(unanswered questions score 0 but are not marked incorrect)</span></div>; })()}
           <div style={{display:"grid",gap:6}}>
-            {end.res.per.map((p,i)=>(
-              <div key={p.id} style={{display:"flex",gap:8,alignItems:"flex-start",fontSize:12.5,padding:"6px 10px",borderRadius:8,background:p.score>=1?"#f0fdf4":p.score>0?"#fffbeb":"#fef2f2"}}>
+            {end.res.per.map((p,i)=>{ const un = !!p.unanswered || p.comment==="No answer given.";
+              return <div key={p.id} style={{display:"flex",gap:8,alignItems:"flex-start",fontSize:12.5,padding:"6px 10px",borderRadius:8,background:un?"#f1f5f9":p.score>=1?"#f0fdf4":p.score>0?"#fffbeb":"#fef2f2"}}>
                 <b style={{minWidth:26}}>Q{i+1}</b>
-                <span style={{color:"var(--text-2)"}}>{p.score>=1?"Correct":p.score>0?"Partly correct":"Incorrect"}{p.comment?" - "+p.comment:""}</span>
-              </div>
-            ))}
+                <span style={{color:un?"var(--text-3)":"var(--text-2)"}}>{un?"Not answered":p.score>=1?"Correct":p.score>0?"Partly correct":"Incorrect"}{!un&&p.comment?" - "+p.comment:""}</span>
+              </div>; })}
           </div>
         </>}
         <div style={{marginTop:18,textAlign:"right"}}><Btn onClick={onClose}>{iv?"Close":"Back to portal"}</Btn></div>
