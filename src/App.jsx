@@ -6059,10 +6059,18 @@ async function stLoadLandmarker() {
   const load = (async()=>{
     const mod = await import(/* @vite-ignore */ url);
     const fileset = await mod.FilesetResolver.forVisionTasks("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@"+ST_MP_VER+"/wasm");
-    return mod.FaceLandmarker.createFromOptions(fileset, {
+    const lmk = await mod.FaceLandmarker.createFromOptions(fileset, {
       baseOptions:{modelAssetPath:"https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task"},
       runningMode:"VIDEO", numFaces:2, outputFaceBlendshapes:true,
     });
+    // second model: spots a phone (or other device) held up to the camera, for example to photograph the screen. If it cannot load, face checks still work.
+    try {
+      lmk.__obj = await mod.ObjectDetector.createFromOptions(fileset, {
+        baseOptions:{modelAssetPath:"https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/float16/1/efficientdet_lite0.tflite"},
+        runningMode:"VIDEO", scoreThreshold:0.25, maxResults:5, categoryAllowlist:["cell phone"],
+      });
+    } catch(e) { lmk.__obj = null; }
+    return lmk;
   })();
   return Promise.race([load, new Promise((_,rej)=>setTimeout(()=>rej(new Error("timeout")),25000))]);
 }
@@ -6084,14 +6092,31 @@ function stClassify(res) {
   }
   return "ok";
 }
+// one camera frame -> state. A visible phone takes priority, because a phone held up to the screen is the main way to copy questions.
+const ST_PHONE_RE = /phone/i;
+function stDetect(lm, v) {
+  const now = performance.now();
+  const od = lm.__obj;
+  if(od) {
+    if(!lm.__objAt || now-lm.__objAt>=800) {               // the object model is heavier, so run it about once a second
+      lm.__objAt = now;
+      try { const r = od.detectForVideo(v, now); if((r.detections||[]).some(d=>(d.categories||[]).some(c=>ST_PHONE_RE.test(c.categoryName||"") && c.score>=0.25))) lm.__phoneAt = now; } catch(e) {}
+    }
+    if(lm.__phoneAt && now-lm.__phoneAt<1500) return "phone";
+  }
+  return stClassify(lm.detectForVideo(v, now));
+}
 const stSpeechCtor = () => (typeof window!=="undefined") ? (window.SpeechRecognition||window.webkitSpeechRecognition||null) : null;
-const ST_EVENT_MIN = {gaze:2, head:2, noface:3, multi:1.5};   // seconds a condition must last to count as an event
-const ST_EVENT_LABEL = {gaze:"looked away from screen", head:"turned head away", noface:"face not visible", multi:"more than one face"};
+const ST_EVENT_MIN = {gaze:2, head:2, noface:3, multi:1.5, phone:1};   // seconds a condition must last to count as an event
+const ST_EVENT_LABEL = {gaze:"looked away from screen", head:"turned head away", noface:"face not visible", multi:"more than one face", phone:"phone or device visible"};
 function stProctorSummary(st) {
   const total = st.total, okPct = total ? st.by.ok/total*100 : 0;
   const multiEv = st.events.filter(e=>e.type==="multi").length;
+  const phoneEv = st.events.filter(e=>e.type==="phone").length;
   const analysed = total>=20;
-  return {analysed, camera:true, samples:total, okPct:Math.round(okPct*10)/10, score: analysed ? Math.max(0, Math.round(okPct - Math.min(40, multiEv*10))) : null, events:st.events.slice(0,100)};
+  let score = Math.max(0, Math.round(okPct - Math.min(40, multiEv*10) - Math.min(45, phoneEv*20)));
+  if(phoneEv>0) score = Math.min(score, 84);          // a phone in view always lands in "Review" or worse
+  return {analysed, camera:true, samples:total, okPct:Math.round(okPct*10)/10, score: analysed ? score : null, events:st.events.slice(0,100)};
 }
 const stLinksFor = (training, skill, topic) => (training||[]).filter(t=>t.skill===skill && (t.topic==="*"||String(t.topic).toLowerCase()===String(topic).toLowerCase()));
 const stToday = () => { const d=new Date(); return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0"); };
@@ -6113,7 +6138,7 @@ function StTerms({cfg, skill, onCancel, onAccept}) {
           <li style={li}>A terminated, expired or completed test <b>counts as an attempt</b>. You can retake the test after <b>{cfg.cooldownDays} day{cfg.cooldownDays===1?"":"s"}</b>.</li>
           <li style={li}>No external help: no other people, notes, websites, AI tools or second devices. Copy, paste, right-click and keyboard shortcuts are disabled.</li>
           <li style={li}>Multiple-choice answers are scored automatically. Written answers are scored by AI against a reference answer, so answer clearly and precisely.</li>
-          {cfg.proctorCamera!==false && <li style={li}><b>Camera proctoring.</b> Your camera must stay on. Your face, head position and eye direction are analysed <b>on your device</b> to produce a proctoring score. <b>No video or images are recorded or uploaded</b> - only counts of events (for example "looked away", "face not visible", "more than one face") and the score are saved. Turning the camera off ends the test.</li>}
+          {cfg.proctorCamera!==false && <li style={li}><b>Camera proctoring.</b> Your camera must stay on. Your face, head position and eye direction are analysed <b>on your device</b> to produce a proctoring score. <b>No video or images are recorded or uploaded</b> - only counts of events (for example "looked away", "face not visible", "more than one face", "phone visible") and the score are saved. Do not hold a phone or any other device up to the screen or camera; a phone in view is logged. Turning the camera off ends the test.</li>}
           {cfg.proctorCamera!==false && <li style={li}>Sit alone, face the screen in good light and keep your face visible. Camera analysis is approximate and can be wrong, so the proctoring score is only an indicator that your manager may review; it does not by itself fail you.</li>}
           {cfg.allowVoice!==false && stSpeechCtor() && <li style={li}><b>Voice answers (optional).</b> For written questions you can speak instead of typing. Speech is converted to text by your browser's speech service (in Chrome the audio is sent to Google for transcription). <b>The audio is not recorded or stored by this portal</b>; only the resulting text answer is saved, and you can edit it before submitting.</li>}
           <li style={li}>Your result, answers, violations{cfg.proctorCamera!==false?" and proctoring score":""} are recorded and visible to your manager and administrators.</li>
@@ -6161,7 +6186,7 @@ function StRunner({cloud, run, cfg, onClose}) {
   };
   const ended = React.useRef(false); const armed = React.useRef(false);
   const videoRef = React.useRef(null);
-  const pst = React.useRef({total:0, by:{ok:0,gaze:0,head:0,noface:0,multi:0}, events:[], cur:null, curLen:0, t0:Date.now()});
+  const pst = React.useRef({total:0, by:{ok:0,gaze:0,head:0,noface:0,multi:0,phone:0}, events:[], cur:null, curLen:0, t0:Date.now()});
   const [live, setLive] = React.useState(run.stream ? (run.lm ? "ok" : "on") : "off");
   const proctor = () => {
     const st = pst.current;
@@ -6238,7 +6263,7 @@ function StRunner({cloud, run, cfg, onClose}) {
     let iv = null;
     if(run.lm) iv = setInterval(()=>{
       if(ended.current || !v || v.readyState<2) return;
-      let state; try { state = stClassify(run.lm.detectForVideo(v, performance.now())); } catch(e) { return; }
+      let state; try { state = stDetect(run.lm, v); } catch(e) { return; }
       const st = pst.current; st.total++; st.by[state]++; setLive(state);
       if(st.cur===state) st.curLen += 0.25;
       else { if(st.cur && st.cur!=="ok" && st.curLen>=ST_EVENT_MIN[st.cur]) st.events.push({type:st.cur, at:Math.round((Date.now()-st.t0)/1000), secs:Math.round(st.curLen*10)/10}); st.cur=state; st.curLen=0.25; }
@@ -6359,7 +6384,7 @@ function StRunner({cloud, run, cfg, onClose}) {
             {run.stream && <div style={{marginTop:14}}>
               <video ref={videoRef} muted playsInline data-testid="cam" style={{width:"100%",borderRadius:10,background:"#000",transform:"scaleX(-1)",display:"block"}}/>
               <div style={{fontSize:11.5,marginTop:6,fontWeight:700,color:live==="ok"?"#059669":live==="on"?"var(--text-3)":"#b45309"}} data-testid="camstate">
-                {live==="ok"?"● Camera OK":live==="on"?"● Camera on":live==="gaze"?"● Please look at the screen":live==="head"?"● Please face the screen":live==="noface"?"● Face not visible":live==="multi"?"● More than one face detected":""}
+                {live==="ok"?"● Camera OK":live==="on"?"● Camera on":live==="gaze"?"● Please look at the screen":live==="head"?"● Please face the screen":live==="noface"?"● Face not visible":live==="multi"?"● More than one face detected":live==="phone"?"● Phone detected: put it out of view":""}
               </div>
             </div>}
             <div style={{marginTop:14}}><Btn v="suc" style={{width:"100%",justifyContent:"center"}} onClick={()=>setConfirm(true)}>Submit {nm}</Btn></div>
@@ -7892,12 +7917,12 @@ function IvEquipCheck({onDone}) {
       let stream = null;
       try { stream = await navigator.mediaDevices.getUserMedia({video:{width:640,height:480,facingMode:"user"}, audio:false}); streamRef.current = stream; if(!off) { setSt(x=>({...x,cam:"ok"})); if(vref.current) { vref.current.srcObject = stream; vref.current.play && vref.current.play().catch(()=>{}); } } } catch(e) { if(!off) setSt(x=>({...x,cam:"blocked",model:"-"})); return; }
       try { lm = await stLoadLandmarker(); if(!off) setSt(x=>({...x,model:"ok"})); } catch(e) { if(!off) setSt(x=>({...x,model:"fail"})); return; }
-      iv = setInterval(()=>{ const v = vref.current; if(!v || v.readyState<2) return; try { const r = stClassify(lm.detectForVideo(v, performance.now())); setSt(x=>({...x,face:r})); } catch(e) {} }, 400);
+      iv = setInterval(()=>{ const v = vref.current; if(!v || v.readyState<2) return; try { const r = stDetect(lm, v); setSt(x=>({...x,face:r})); } catch(e) {} }, 400);
     })();
     return ()=>{ off = true; if(iv) clearInterval(iv); try { if(streamRef.current) streamRef.current.getTracks().forEach(t=>t.stop()); } catch(e) {} };
   }, []);
   const row = (label, ok, text) => <div style={{display:"flex",gap:8,fontSize:13,marginBottom:6}}><span>{ok===true?"✅":ok===false?"❌":"⏳"}</span><span><b>{label}:</b> {text}</span></div>;
-  const faceTxt = {ok:"your face is visible and centred",noface:"no face found: move into the light and face the screen",multi:"more than one face: be alone in the room",head:"turn your head towards the screen",gaze:"look at the screen","-":"waiting"}[st.face];
+  const faceTxt = {ok:"your face is visible and centred",noface:"no face found: move into the light and face the screen",multi:"more than one face: be alone in the room",phone:"a phone is in view: put it out of sight",head:"turn your head towards the screen",gaze:"look at the screen","-":"waiting"}[st.face];
   return <div data-testid="equip">
     <div style={{fontSize:18,fontWeight:800,marginBottom:10}}>Equipment check</div>
     <video ref={vref} muted playsInline style={{width:"100%",maxWidth:320,borderRadius:10,background:"#000",transform:"scaleX(-1)",display:"block",marginBottom:12}}/>
@@ -7976,7 +8001,7 @@ function CandidateInterview({token}) {
         <li style={li}>It runs in <b>full screen</b>. <b>Leaving the interview ends it</b>: switching tab or window, minimising, exiting full screen (including Esc), reloading or closing the page ends it immediately and it cannot be resumed.</li>
         <li style={li}>This link works <b>only once</b>. After it starts, it cannot be used again, even if the interview ends early.</li>
         <li style={li}>No outside help: no other people, notes, websites, AI tools or second devices. Copy, paste, right-click and shortcuts are disabled.</li>
-        <li style={li}><b>Camera proctoring.</b> Your face, head position and eye direction are analysed <b>on your device</b>. <b>No video or images are recorded or uploaded</b>; only counts of events (for example "looked away", "more than one face") and a score are saved. Turning the camera off ends the interview. The analysis is approximate and is only an indicator for the interviewer.</li>
+        <li style={li}><b>Camera proctoring.</b> Your face, head position and eye direction are analysed <b>on your device</b>. <b>No video or images are recorded or uploaded</b>; only counts of events (for example "looked away", "more than one face", "phone visible") and a score are saved. Do not hold a phone or any other device up to the screen or camera. Turning the camera off ends the interview. The analysis is approximate and is only an indicator for the interviewer.</li>
         {stSpeechCtor() && <li style={li}><b>Voice answers (optional).</b> Your browser converts speech to text (in Chrome the audio is sent to Google). The audio is not recorded or stored here; only the text you submit is saved.</li>}
         <li style={li}>Written answers are scored by AI against a reference, and the hiring team reviews the results, your answers and the proctoring summary.</li>
         <li style={li}>If you need an adjustment (for example extra time or a different way to answer), tell the person who invited you <b>before</b> you start. Once the interview starts it cannot be changed.</li>
